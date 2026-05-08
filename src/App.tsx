@@ -78,9 +78,13 @@ export default function App() {
       Papa.parse(csvText, {
         header: false,
         skipEmptyLines: true,
+        error: (error) => {
+          console.error(`Error parseando ${fileName}:`, error);
+          resolve();
+        },
         complete: (results) => {
           const data = results.data as string[][];
-          if (data.length < 2) return resolve();
+          if (!data || data.length < 2) return resolve();
 
           // Handle "Venta" (Actuals) files
           if (fileName.toLowerCase().includes('venta')) {
@@ -186,6 +190,8 @@ export default function App() {
     if (!url) return;
     
     setIsLoading(true);
+    console.log("Iniciando importación desde:", url);
+    
     try {
       // Is it a folder?
       const folderMatch = url.match(/\/folders\/([a-zA-Z0-9-_]+)/);
@@ -197,23 +203,49 @@ export default function App() {
           return;
         }
 
-        const listUrl = `https://www.googleapis.com/drive/v3/files?q='${folderId}'+in+parents+and+mimeType='text/csv'&key=${googleApiKey}`;
-        const listResponse = await fetch(listUrl);
-        const listData = await listResponse.json();
-
-        if (listData.error) throw new Error(listData.error.message);
+        console.log("Detectada carpeta ID:", folderId);
+        // Query both CSVs and Google Sheets
+        const q = encodeURIComponent(`'${folderId}' in parents and (mimeType='text/csv' or mimeType='application/vnd.google-apps.spreadsheet') and trashed=false`);
+        const listUrl = `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,mimeType)&key=${googleApiKey}`;
         
+        const listResponse = await fetch(listUrl);
+        if (!listResponse.ok) {
+          const errData = await listResponse.json();
+          throw new Error(`Error Drive API (${listResponse.status}): ${errData.error?.message || 'Permiso denegado o ID inválido'}`);
+        }
+
+        const listData = await listResponse.json();
         const files = listData.files || [];
-        if (files.length === 0) alert("No se encontraron archivos CSV en esa carpeta.");
+        console.log(`Encontrados ${files.length} archivos en carpeta.`);
+
+        if (files.length === 0) {
+          alert("No se encontraron archivos CSV o Sheets en esa carpeta. Verifica que la carpeta esté compartida con 'Cualquier persona con el enlace'.");
+        }
 
         for (const file of files) {
-          const downloadUrl = `https://www.googleapis.com/drive/v3/files/${file.id}?alt=media&key=${googleApiKey}`;
-          const res = await fetch(downloadUrl);
-          const csvText = await res.text();
-          await processCsvData(csvText, file.name);
+          try {
+            console.log(`Descargando: ${file.name} (${file.mimeType})`);
+            let downloadUrl = '';
+            if (file.mimeType === 'application/vnd.google-apps.spreadsheet') {
+              downloadUrl = `https://docs.google.com/spreadsheets/d/${file.id}/export?format=csv`;
+            } else {
+              downloadUrl = `https://www.googleapis.com/drive/v3/files/${file.id}?alt=media&key=${googleApiKey}`;
+            }
+
+            const res = await fetch(downloadUrl);
+            if (!res.ok) {
+              console.warn(`No se pudo descargar ${file.name}: ${res.status}`);
+              continue;
+            }
+            const csvText = await res.text();
+            await processCsvData(csvText, file.name);
+          } catch (fileErr) {
+            console.error(`Error con archivo ${file.name}:`, fileErr);
+          }
         }
       } else {
         // Handle individual file/sheet (existing logic)
+        console.log("Detectado archivo individual");
         let fetchUrl = url;
         if (url.includes('docs.google.com/spreadsheets')) {
           if (url.includes('/pub')) {
@@ -237,7 +269,7 @@ export default function App() {
         }
 
         const response = await fetch(fetchUrl);
-        if (!response.ok) throw new Error('Error al descargar. Verifica permisos.');
+        if (!response.ok) throw new Error(`Error HTTP ${response.status}. Verifica permisos.`);
         const csvText = await response.text();
         await processCsvData(csvText, `DirectImport_${new Date().getTime()}`);
       }
@@ -246,8 +278,8 @@ export default function App() {
       setShowUrlModal(false);
       setSheetUrl('');
     } catch (error: any) {
-      console.error("Import error:", error);
-      alert(`Error: ${error.message || "Verifica el enlace y los permisos"}`);
+      console.error("Import error detail:", error);
+      alert(`Error de sincronización: ${error.message || "Verifica conexión y permisos"}`);
     } finally {
       setIsLoading(false);
     }
@@ -255,10 +287,13 @@ export default function App() {
 
   const syncAllSaved = async () => {
     setIsSyncing(true);
-    for (const url of savedUrls) {
-      await handleDriveImport(url);
+    try {
+      for (const url of savedUrls) {
+        await handleDriveImport(url);
+      }
+    } finally {
+      setIsSyncing(false);
     }
-    setIsSyncing(false);
   };
 
   const sortedKeys = useMemo(() => {
