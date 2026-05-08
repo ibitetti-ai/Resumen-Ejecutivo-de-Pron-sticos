@@ -1,0 +1,6 @@
+{
+  "name": "PM Forecast Executive Summary",
+  "description": "Dashboard for analyzing 12-month forecast evolution and inter-forecast variations from CSV data.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
